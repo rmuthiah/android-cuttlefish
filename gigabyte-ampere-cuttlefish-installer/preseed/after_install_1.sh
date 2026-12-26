@@ -58,8 +58,8 @@ has_backports=$(apt-cache policy | grep "${DEBIAN_DISTRIBUTION}-backports")
 # fatal - KVM initialization fails and /dev/kvm never appears.
 sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT=\"\(.*\)\"/GRUB_CMDLINE_LINUX_DEFAULT=\"\1 kvm-arm.mode=nested\"/' /etc/default/grub
 if [ x"$has_backports" != x"" ]; then
-    apt install -y -t "${DEBIAN_DISTRIBUTION}-backports" linux-headers-arm64
-    apt install -y -t "${DEBIAN_DISTRIBUTION}-backports" linux-image-arm64
+    apt install -y -t "${DEBIAN_DISTRIBUTION}-backports" linux-headers-arm64 || exit 1
+    apt install -y -t "${DEBIAN_DISTRIBUTION}-backports" linux-image-arm64 || exit 1
 else
     KERNEL_ABI="6.18.15+deb13-arm64"
     KERNEL_DEB_VERSION="6.18.15-1~bpo13+1"
@@ -70,6 +70,28 @@ else
         "linux-image-${KERNEL_ABI}=${KERNEL_DEB_VERSION}" \
         "linux-headers-${KERNEL_ABI}=${KERNEL_DEB_VERSION}" || exit 1
 fi
+
+# Problem: Since Linux 6.17, CONFIG_DAMON_STAT_ENABLED_DEFAULT defaults to y
+# whenever CONFIG_DAMON_STAT=y (including Debian 13 backports kernels such as
+# 6.18.15 and 7.3.x). On arm64 KVM hosts, aging is not lockless, so kdamond
+# periodically takes write_lock(&kvm->mmu_lock) via mmu_notifier_clear_young
+# and mmu_notifier_test_young (down to a 5 ms sampling interval under load) for
+# unused sysfs metrics.
+# Workaround: Disable DAMON_STAT at boot via damon_stat.enabled=0 when the
+# installed kernel enables it by default. Re-enable at runtime via
+# /sys/module/damon_stat/parameters/enabled, or delete the drop-in, run
+# update-grub and reboot to revert permanently.
+# Background and measurements: b/599425329.
+# TODO(b/599425329): Remove once Debian disables
+# CONFIG_DAMON_STAT_ENABLED_DEFAULT (or upstream defaults it to n).
+GRUB_CMDLINE_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+GRUB_CMDLINE_SH="${GRUB_CMDLINE_DIR}/grub_cmdline.sh"
+if [ ! -f "${GRUB_CMDLINE_SH}" ]; then
+    echo "GRUB helper ${GRUB_CMDLINE_SH} is missing; cannot check CONFIG_DAMON_STAT_ENABLED_DEFAULT" >&2
+    exit 1
+fi
+kmodver=$(/bin/sh "${GRUB_CMDLINE_SH}" kernel-version) || exit 1
+damon_param=$(/bin/sh "${GRUB_CMDLINE_SH}" disable-damon-stat "${kmodver}" gigabyte-ampere-cuttlefish-installer) || exit 1
 
 # Install nVidia or AMD GPU driver
 nvidia_gpu=$(lspci | grep -i nvidia)
@@ -105,11 +127,18 @@ elif [ x"$nvidia_gpu" != x"" ]; then
 fi
 # End of Install kernel
 
-# Regenerate grub.cfg: the kernel postinst's update-grub hook only runs when a
-# kernel package is actually configured, so a no-op install above would leave
-# the nested-virt cmdline out of the boot menu.
+# Regenerate grub.cfg so the cmdline changes above (including the DAMON_STAT
+# drop-in written after kernel installation and any no-op kernel install) take
+# effect in the boot menu.
 if [ -e /boot/grub/grub.cfg ]; then
-    update-grub || exit 1
+    if [ -n "${damon_param}" ]; then
+        /bin/sh "${GRUB_CMDLINE_SH}" update-and-verify "${kmodver}" "${damon_param}" || exit 1
+    else
+        update-grub || exit 1
+    fi
+elif [ -n "${damon_param}" ]; then
+    echo "/boot/grub/grub.cfg is missing; cannot apply or verify ${damon_param}" >&2
+    exit 1
 fi
 
 # Install android cuttlefish packages

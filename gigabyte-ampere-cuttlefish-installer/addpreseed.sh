@@ -11,6 +11,7 @@ new_iso=preseed-mini.iso
 
 PRESEEDFILE=$(realpath "${BASEDIR}"/preseed/preseed.cfg)
 AFTERINSTALLSCRIPT=$(realpath "${BASEDIR}"/preseed/after_install_1.sh)
+GRUBCMDLINESCRIPT=$(realpath -e "${BASEDIR}"/../tools/baseimage/pkg/gce/scripts/grub_cmdline.sh) || exit 1
 DEBIANSNAPSHOTLIST=$(realpath "${BASEDIR}"/preseed/debian-snapshot.list)
 
 part_img_ready=1
@@ -35,14 +36,16 @@ bsdtar -C ${new_files} -xf "$orig_iso"
 cd ${new_files}
 cp -f "${PRESEEDFILE}" preseed.cfg
 cp -f "${AFTERINSTALLSCRIPT}" after_install_1.sh
+cp -f "${GRUBCMDLINESCRIPT}" grub_cmdline.sh || exit 1
 cp -f "${DEBIANSNAPSHOTLIST}" debian-snapshot.list
-chmod a+rx after_install_1.sh
+chmod a+rx after_install_1.sh grub_cmdline.sh || exit 1
 
 # add preseed to console based installer
 chmod ug+w initrd.gz
 gzip -d -f initrd.gz
 echo preseed.cfg | cpio -H newc -o -A -F initrd
 echo after_install_1.sh | cpio -H newc -o -A -F initrd
+echo grub_cmdline.sh | cpio -H newc -o -A -F initrd || exit 1
 echo debian-snapshot.list | cpio -H newc -o -A -F initrd
 gzip -9 initrd
 chmod a-w initrd.gz
@@ -53,13 +56,15 @@ chmod ug+w initrd.gz
 gzip -d -f initrd.gz
 cp -f ../preseed.cfg .
 cp -f ../after_install_1.sh .
+cp -f ../grub_cmdline.sh . || exit 1
 cp -f ../debian-snapshot.list .
 echo preseed.cfg | cpio -H newc -o -A -F initrd
 echo after_install_1.sh | cpio -H newc -o -A -F initrd
+echo grub_cmdline.sh | cpio -H newc -o -A -F initrd || exit 1
 echo debian-snapshot.list | cpio -H newc -o -A -F initrd
 gzip -9 initrd
 chmod a-w initrd.gz
-rm -f preseed.cfg after_install_1.sh debian-snapshot.list
+rm -f preseed.cfg after_install_1.sh grub_cmdline.sh debian-snapshot.list
 cd ..
 chmod a-w gtk
 # modify Graphical installer to use tty1
